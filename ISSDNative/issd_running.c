@@ -271,7 +271,18 @@ static bool paint_actor(Ppu *ppu, const uint8_t *ram, unsigned object,
     uint16_t from, to;
     if (!issd_animation_running_pair(object, ram, rom, size, &from, &to)) return false;
     Geometry g;
-    if (!geometry(ram, rom, size, from, &g) || !g.count) return false;
+    if (!geometry(ram, rom, size, from, &g) || !g.count || g.count > MAX_PARTS) return false;
+    /* Reject anything that cannot belong to a player sprite. A descriptor read
+     * from a wrong cartridge (or a non-player object) otherwise yields parts
+     * whose tile indices run past the 0x180-word block and corrupt whatever
+     * follows it in memory. */
+    for (unsigned i = 0; i < g.count; i++) {
+        const Part *q = &g.parts[i];
+        if (q->size != 8 && q->size != 16 && q->size != 32 && q->size != 64)
+            return false;
+        unsigned span_tiles = q->tile + ((q->size - 1) >> 3) + ((q->size - 1) >> 3) * 16;
+        if (span_tiles >= WORDS) return false;
+    }
     unsigned base = 0x6000 + (word(ram, object + 2) & 0x1ff) * 16;
     if (base + WORDS > 0x8000) return false;
 
@@ -315,7 +326,9 @@ static bool paint_actor(Ppu *ppu, const uint8_t *ram, unsigned object,
                 unsigned ty = p->flags & 0x80 ? p->size - 1 - y : y;
                 uint8_t c = idx[cy * A3_W + cx];
                 if (!c) continue;
-                put_pixel(source, p->tile + (tx >> 3) + (ty >> 3) * 16, tx & 7, ty & 7, c);
+                unsigned t = p->tile + (tx >> 3) + (ty >> 3) * 16;
+                if (t >= WORDS) continue;          /* never write outside the block */
+                put_pixel(source, t, tx & 7, ty & 7, c);
                 wrote = true;
             }
         }
@@ -335,11 +348,14 @@ unsigned issd_running_begin(Ppu *ppu, const uint8_t *ram,
         ppu->bgXsc[0]!=3 || ppu->bgXsc[1]!=0x13) return 0;
     unsigned count=0;
     g_actor_phase++;
+
     for (unsigned object=0x600;object<0x1b00;object+=0x100) {
         if (object==0x1000 || !word(ram,object)) continue;
         if (paint_actor(ppu,ram,object,rom,rom_size)) { count++; continue; }
         if (enhance(ppu,ram,object,rom,rom_size)) count++;
     }
+    if (g_actor_phase % 60 == 1)
+        fprintf(stderr, "[Actor3D] objetos pintados: %u\n", count);
     return count;
 }
 void issd_running_end(Ppu *ppu) {

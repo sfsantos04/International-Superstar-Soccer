@@ -109,9 +109,12 @@ int SDL_main(int argc, char **argv)
         if (![fmw fileExistsAtPath:modsDst] && [fmw fileExistsAtPath:modsSrc])
             [fmw createSymbolicLinkAtPath:modsDst withDestinationPath:modsSrc error:nil];
 
-        if (chdir([docs fileSystemRepresentation]) != 0)
-            lg("chdir(Documents) falhou: %s\n", strerror(errno));
-        lg("cwd gravavel: %s\n", [[[NSFileManager defaultManager]
+        /* Stay in the bundle: this is the layout that booted. The config copy
+         * above only seeds Documents for later; the engine still reads from
+         * the working directory it was verified with. */
+        if (chdir([bundle fileSystemRepresentation]) != 0)
+            lg("chdir(bundle) falhou: %s\n", strerror(errno));
+        lg("cwd: %s\n", [[[NSFileManager defaultManager]
               currentDirectoryPath] UTF8String]);
 
         NSFileManager *fm = [NSFileManager defaultManager];
