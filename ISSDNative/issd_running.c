@@ -1,6 +1,8 @@
 #include "issd_running.h"
 #include "issd_animation.h"
 #include "snes/ppu.h"
+#include "../core/actor3d.h"
+#include <stdio.h>
 #include <stdbool.h>
 #include <string.h>
 
@@ -8,6 +10,7 @@ enum { SIDE=80, CENTER=40, LEGS=30, WORDS=0x180, MAX_PARTS=16 };
 typedef struct { int x,y; unsigned tile,size,flags; } Part;
 typedef struct { Part parts[MAX_PARTS]; unsigned count; } Geometry;
 static Ppu *owner;
+static unsigned g_actor_phase;
 static uint16_t original_vram[0x8000];
 static unsigned word(const uint8_t *p, unsigned a) { return p[a]|(unsigned)p[a+1]<<8; }
 static const uint8_t *span(const uint8_t *rom,size_t size,unsigned address,unsigned n) {
@@ -193,6 +196,136 @@ static bool enhance(Ppu *ppu,const uint8_t *ram,unsigned object,
     memcpy(ppu->vram+base,source,sizeof(source));
     return true;
 }
+/* --------- replacement of a player sprite with the 3D actor ------------
+ * The layout is not guessed: every part of the player's own geometry already
+ * carries (x,y,tile,size), so the actor's canvas is written back through the
+ * exact same tile formula the port uses to read it. */
+
+/* First sprite palette window. ISS keeps the player palette here; if the squad
+ * shows the wrong colours on device, this is the constant to move. */
+#define ACTOR_PALETTE_BASE 128
+
+static uint8_t g_actor_index[20];      /* quantised colour -> 4bpp slot 0..15 */
+static bool    g_actor_palette_ready;
+
+static void actor_build_palette(const Ppu *p) {
+    static const unsigned char base[5][3] = {
+        { 32,  74, 168},   /* shirt  */
+        {236, 240, 246},   /* shorts */
+        { 32,  74, 168},   /* socks  */
+        {200, 160, 130},   /* skin   */
+        { 22,  24,  30}    /* boots  */
+    };
+    static const float shade[4] = {1.00f, 0.86f, 0.72f, 0.58f};
+    for (int c = 0; c < 5; c++) {
+        for (int s = 0; s < 4; s++) {
+            int r = (int)(base[c][0] * shade[s]);
+            int g = (int)(base[c][1] * shade[s]);
+            int b = (int)(base[c][2] * shade[s]);
+            /* Sprites are 4bpp: the tile pixel is 0..15 and the palette window
+             * is chosen by the OAM entry, so the index must be a slot inside
+             * one 16-colour window, never a global CGRAM index. */
+            int best = 0, bestd = 1 << 30;
+            for (int i = 0; i < 16; i++) {
+                int gi = ACTOR_PALETTE_BASE + i;
+                unsigned e = p->cgram[gi];
+                int pr = (e & 31) << 3, pg = ((e >> 5) & 31) << 3, pb = ((e >> 10) & 31) << 3;
+                int d = (pr-r)*(pr-r) + (pg-g)*(pg-g) + (pb-b)*(pb-b);
+                if (d < bestd) { bestd = d; best = i; }
+                (void)gi;
+            }
+            g_actor_index[c * 4 + s] = (uint8_t)best;
+        }
+    }
+    g_actor_palette_ready = true;
+}
+
+static unsigned actor_quantise(const unsigned char *rgb) {
+    static const unsigned char base[5][3] = {
+        { 32,  74, 168}, {236, 240, 246}, { 32,  74, 168},
+        {200, 160, 130}, { 22,  24,  30}
+    };
+    int best = 0, bestd = 1 << 30;
+    for (int c = 0; c < 5; c++) {
+        int d = (rgb[0]-base[c][0])*(rgb[0]-base[c][0]) +
+                (rgb[1]-base[c][1])*(rgb[1]-base[c][1]) +
+                (rgb[2]-base[c][2])*(rgb[2]-base[c][2]);
+        if (d < bestd) { bestd = d; best = c; }
+    }
+    /* shading level from luminance, so the actor keeps its volume */
+    int lum = (rgb[0] * 30 + rgb[1] * 59 + rgb[2] * 11) / 100;
+    int bl = base[best][0] * 30 / 100 + base[best][1] * 59 / 100 + base[best][2] * 11 / 100;
+    int level = bl > 0 ? (lum * 100) / bl : 100;
+    int s = level >= 96 ? 0 : level >= 82 ? 1 : level >= 68 ? 2 : 3;
+    return g_actor_index[best * 4 + s];
+}
+
+/* Standard 65816-game direction numbering: 0 = north (up the screen, away from
+ * the camera), increasing clockwise. The actor faces the camera at facing 0, so
+ * north is half a turn. Flip this single constant if the whole squad runs
+ * backwards on device. */
+#define ACTOR_DIR_NORTH_IS_PI 1
+
+static bool paint_actor(Ppu *ppu, const uint8_t *ram, unsigned object,
+                        const uint8_t *rom, size_t size) {
+    uint16_t from, to;
+    if (!issd_animation_running_pair(object, ram, rom, size, &from, &to)) return false;
+    Geometry g;
+    if (!geometry(ram, rom, size, from, &g) || !g.count) return false;
+    unsigned base = 0x6000 + (word(ram, object + 2) & 0x1ff) * 16;
+    if (base + WORDS > 0x8000) return false;
+
+    if (!g_actor_palette_ready) actor_build_palette(ppu);
+
+    /* Direction and animation clock come from the object record itself, so the
+     * stride matches the game's instead of free-running. */
+    unsigned dir = word(ram, object + 0x2e) & 7;
+    float facing = (ACTOR_DIR_NORTH_IS_PI ? 3.14159265f : 0.0f) +
+                   (float)dir * (6.28318530718f / 8.0f);
+    unsigned timer = word(ram, object + 0x16);
+    unsigned duration = word(ram, object + 0x18) & 0x7fffu;
+    float phase = duration ? (float)timer / (float)duration : 0.0f;
+    if (phase < 0.0f) phase = 0.0f;
+    if (phase >= 1.0f) phase -= (float)(int)phase;
+
+    static unsigned char canvas4[A3_W * A3_H * 4];
+    static uint8_t idx[A3_W * A3_H];
+    static a3_actor actor;
+    static bool actor_ready;
+    static const unsigned char kit[3][3] = {{32,74,168},{236,240,246},{32,74,168}};
+    if (!actor_ready) { actor3d_init(&actor, kit); actor_ready = true; }
+    static const float light[3] = {-0.42f, 0.62f, -0.66f};
+
+    actor3d_render(&actor, phase, facing, light, canvas4);
+    for (int i = 0; i < A3_W * A3_H; i++)
+        idx[i] = canvas4[i*4+3] ? (uint8_t)actor_quantise(&canvas4[i*4]) : 0;
+
+    static uint16_t source[WORDS];
+    memcpy(source, ppu->vram + base, sizeof source);
+    bool wrote = false;
+    for (unsigned i = 0; i < g.count; i++) {
+        const Part *p = &g.parts[i];
+        for (unsigned y = 0; y < p->size; y++) {
+            int cy = p->y + (int)y;
+            if (cy < 0 || cy >= A3_H) continue;
+            for (unsigned x = 0; x < p->size; x++) {
+                int cx = p->x + (int)x;
+                if (cx < 0 || cx >= A3_W) continue;
+                unsigned tx = p->flags & 0x40 ? p->size - 1 - x : x;
+                unsigned ty = p->flags & 0x80 ? p->size - 1 - y : y;
+                uint8_t c = idx[cy * A3_W + cx];
+                if (!c) continue;
+                put_pixel(source, p->tile + (tx >> 3) + (ty >> 3) * 16, tx & 7, ty & 7, c);
+                wrote = true;
+            }
+        }
+    }
+    if (!wrote) return false;
+    if (!owner) { owner = ppu; memcpy(original_vram, ppu->vram, sizeof original_vram); }
+    memcpy(ppu->vram + base, source, sizeof source);
+    return true;
+}
+
 unsigned issd_running_begin(Ppu *ppu, const uint8_t *ram,
                             const uint8_t *rom, size_t rom_size) {
     if (owner) issd_running_end(owner);
@@ -201,9 +334,12 @@ unsigned issd_running_begin(Ppu *ppu, const uint8_t *ram,
         !word(ram,0x50) || (ppu->bgmode&0xf7)!=1 ||
         ppu->bgXsc[0]!=3 || ppu->bgXsc[1]!=0x13) return 0;
     unsigned count=0;
-    for (unsigned object=0x600;object<0x1b00;object+=0x100)
-        if (object!=0x1000 && word(ram,object) &&
-            enhance(ppu,ram,object,rom,rom_size)) count++;
+    g_actor_phase++;
+    for (unsigned object=0x600;object<0x1b00;object+=0x100) {
+        if (object==0x1000 || !word(ram,object)) continue;
+        if (paint_actor(ppu,ram,object,rom,rom_size)) { count++; continue; }
+        if (enhance(ppu,ram,object,rom,rom_size)) count++;
+    }
     return count;
 }
 void issd_running_end(Ppu *ppu) {

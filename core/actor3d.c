@@ -10,32 +10,12 @@
  *
  * Build standalone test: cc -O2 -o actor3d_test actor3d.c -lm -DACTOR3D_TEST
  */
+#include "actor3d.h"
 #include <string.h>
 #include <math.h>
 
-#define A3_W 96
-#define A3_H 64
-#define A3_MAXBONES 14
 
-typedef struct { float m[3][3]; float t[3]; } a3_xform;   /* rotate + translate */
-typedef struct { float x, y, z; } a3_vec;
 
-typedef struct {
-    int   parent;
-    float pivot[3];     /* joint position in rest space */
-    a3_xform pose;      /* animated local transform */
-} a3_bone;
-
-typedef struct {
-    /* mesh: 8 vertices per box, 12 triangles per box */
-    int    boxes;
-    float  verts[80][3];   /* up to 8 boxes: body, head, 2 arms, 2 legs */
-    int    box_part[10];
-    unsigned char box_rgb[10][3];
-    a3_bone bones[A3_MAXBONES];
-    int    bone_count;
-    a3_xform world[A3_MAXBONES];
-} a3_actor;
 
 /* ---- small helpers ---------------------------------------------------- */
 
@@ -104,7 +84,7 @@ static void add_box(a3_actor *a, float cx, float cy, float cz,
 }
 
 /* Bones: 0 root, 1 torso, 2 head, 3/4 arms, 5/6 legs (with knees). */
-static void actor_init(a3_actor *a, const unsigned char kit[3][3]) {
+void actor3d_init(a3_actor *a, const unsigned char kit[3][3]) {
     memset(a, 0, sizeof *a);
     a->bone_count = 9;
     /* rest-space pivots, metres, feet at y=0 */
@@ -220,7 +200,7 @@ void actor3d_render(a3_actor *a, float phase, float facing,
     }
 
     /* camera: orthographic along +z, actor 0..1.75 m maps to A3_H */
-    const float scale = (A3_H - 4) / 1.80f;
+    const float scale = (A3_H - 6) / 1.80f;
     const float cx = A3_W * 0.5f;
     const float cy = A3_H - 2.0f;
 
@@ -332,7 +312,7 @@ int main(int argc, char **argv) {
     };
     static a3_actor actor;
     static unsigned char frame[A3_W * A3_H * 4];
-    actor_init(&actor, kit);
+    actor3d_init(&actor, kit);
 
     const int W = A3_W * cols, H = A3_H * rows;
     unsigned char *img = calloc((size_t)W * H * 3, 1);

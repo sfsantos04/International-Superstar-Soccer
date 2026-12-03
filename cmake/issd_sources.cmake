@@ -18,6 +18,7 @@ if(NOT ISSD_GENERATED_SOURCES)
 endif()
 
 set(ISSD_GAME_SOURCES
+    "${ISSD_ROOT}/core/actor3d.c"
     "${ISSD_ROOT}/ISSDNative/main.c"
     "${ISSD_ROOT}/ISSDNative/issd_bridge.c"
     "${ISSD_ROOT}/ISSDNative/issd_widescreen.c"
