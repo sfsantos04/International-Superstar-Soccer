@@ -196,6 +196,47 @@ static bool enhance(Ppu *ppu,const uint8_t *ram,unsigned object,
     memcpy(ppu->vram+base,source,sizeof(source));
     return true;
 }
+/* A descriptor read from the wrong cartridge, or from a non-player object,
+ * yields parts whose tile indices run past the 0x180-word block; writing those
+ * corrupts whatever follows the block in memory. Validate before touching VRAM. */
+static bool actor_geometry_ok(const Geometry *g) {
+    if (!g || !g->count || g->count > MAX_PARTS) return false;
+    for (unsigned i = 0; i < g->count; i++) {
+        const Part *q = &g->parts[i];
+        if (q->size != 8 && q->size != 16 && q->size != 32 && q->size != 64) return false;
+        if (q->x < -64 || q->y < -64 || q->x > 128 || q->y > 128) return false;
+        unsigned edge = (q->size - 1) >> 3;
+        if (q->tile + edge + edge * 16 >= WORDS) return false;
+    }
+    return true;
+}
+
+/* Writes the actor canvas into the tiles the geometry names. Returns true when
+ * at least one pixel landed. Never writes outside source[WORDS]. */
+static bool actor_blit(const Geometry *g, const uint8_t *idx, uint16_t *source) {
+    bool wrote = false;
+    for (unsigned i = 0; i < g->count; i++) {
+        const Part *p = &g->parts[i];
+        for (unsigned y = 0; y < p->size; y++) {
+            int cy = p->y + (int)y;
+            if (cy < 0 || cy >= A3_H) continue;
+            for (unsigned x = 0; x < p->size; x++) {
+                int cx = p->x + (int)x;
+                if (cx < 0 || cx >= A3_W) continue;
+                unsigned tx = p->flags & 0x40 ? p->size - 1 - x : x;
+                unsigned ty = p->flags & 0x80 ? p->size - 1 - y : y;
+                uint8_t c = idx[cy * A3_W + cx];
+                if (!c) continue;
+                unsigned t = p->tile + (tx >> 3) + (ty >> 3) * 16;
+                if (t >= WORDS) continue;
+                put_pixel(source, t, tx & 7, ty & 7, c);
+                wrote = true;
+            }
+        }
+    }
+    return wrote;
+}
+
 /* --------- replacement of a player sprite with the 3D actor ------------
  * The layout is not guessed: every part of the player's own geometry already
  * carries (x,y,tile,size), so the actor's canvas is written back through the
@@ -271,18 +312,7 @@ static bool paint_actor(Ppu *ppu, const uint8_t *ram, unsigned object,
     uint16_t from, to;
     if (!issd_animation_running_pair(object, ram, rom, size, &from, &to)) return false;
     Geometry g;
-    if (!geometry(ram, rom, size, from, &g) || !g.count || g.count > MAX_PARTS) return false;
-    /* Reject anything that cannot belong to a player sprite. A descriptor read
-     * from a wrong cartridge (or a non-player object) otherwise yields parts
-     * whose tile indices run past the 0x180-word block and corrupt whatever
-     * follows it in memory. */
-    for (unsigned i = 0; i < g.count; i++) {
-        const Part *q = &g.parts[i];
-        if (q->size != 8 && q->size != 16 && q->size != 32 && q->size != 64)
-            return false;
-        unsigned span_tiles = q->tile + ((q->size - 1) >> 3) + ((q->size - 1) >> 3) * 16;
-        if (span_tiles >= WORDS) return false;
-    }
+    if (!geometry(ram, rom, size, from, &g) || !actor_geometry_ok(&g)) return false;
     unsigned base = 0x6000 + (word(ram, object + 2) & 0x1ff) * 16;
     if (base + WORDS > 0x8000) return false;
 
@@ -313,26 +343,7 @@ static bool paint_actor(Ppu *ppu, const uint8_t *ram, unsigned object,
 
     static uint16_t source[WORDS];
     memcpy(source, ppu->vram + base, sizeof source);
-    bool wrote = false;
-    for (unsigned i = 0; i < g.count; i++) {
-        const Part *p = &g.parts[i];
-        for (unsigned y = 0; y < p->size; y++) {
-            int cy = p->y + (int)y;
-            if (cy < 0 || cy >= A3_H) continue;
-            for (unsigned x = 0; x < p->size; x++) {
-                int cx = p->x + (int)x;
-                if (cx < 0 || cx >= A3_W) continue;
-                unsigned tx = p->flags & 0x40 ? p->size - 1 - x : x;
-                unsigned ty = p->flags & 0x80 ? p->size - 1 - y : y;
-                uint8_t c = idx[cy * A3_W + cx];
-                if (!c) continue;
-                unsigned t = p->tile + (tx >> 3) + (ty >> 3) * 16;
-                if (t >= WORDS) continue;          /* never write outside the block */
-                put_pixel(source, t, tx & 7, ty & 7, c);
-                wrote = true;
-            }
-        }
-    }
+    bool wrote = actor_blit(&g, idx, source);
     if (!wrote) return false;
     if (!owner) { owner = ppu; memcpy(original_vram, ppu->vram, sizeof original_vram); }
     memcpy(ppu->vram + base, source, sizeof source);

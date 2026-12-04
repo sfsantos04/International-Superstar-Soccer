@@ -56,6 +56,47 @@ static NSString *find_rom(NSString *docs, NSFileManager *fm)
     return nil;
 }
 
+/* Zero-effort diagnosis: the app tints the whole screen with the reason it
+ * could not start the game, so a black screen never has to be debugged blind.
+ *   verde   = cartucho aceito, o jogo vai rodar
+ *   vermelho= nenhum .sfc/.smc em Documents (reinstalar apagou a ROM)
+ *   laranja = ROM encontrada mas com tamanho invalido (hack de 3,5 MB)
+ *   amarelo = ROM de 1 MB (o jogo de 1994, nao o Deluxe)
+ */
+static void show_status(int code, const char *text)
+{
+    static const unsigned char colours[4][3] = {
+        {  20, 200,  90 },   /* 0 ok      */
+        { 220,  30,  30 },   /* 1 ausente */
+        { 240, 130,  10 },   /* 2 tamanho */
+        { 235, 210,  20 }    /* 3 1 MB    */
+    };
+    lg("status: %d (%s)\n", code, text ? text : "");
+    if (code == 0) return;
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) { lg("SDL_Init falhou no status\n"); return; }
+    SDL_Window *w = SDL_CreateWindow("ISSD", SDL_WINDOWPOS_CENTERED,
+                                     SDL_WINDOWPOS_CENTERED, 640, 360, SDL_WINDOW_SHOWN);
+    if (!w) { lg("janela de status falhou\n"); return; }
+    SDL_Renderer *r = SDL_CreateRenderer(w, -1, 0);
+    if (!r) { SDL_DestroyWindow(w); return; }
+    SDL_SetRenderDrawColor(r, colours[code][0], colours[code][1], colours[code][2], 255);
+    SDL_RenderClear(r);
+    SDL_RenderPresent(r);
+    SDL_Event e;
+    unsigned frames = 0;
+    while (frames < 600) {                    /* ~10 s, ou um toque */
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_QUIT ||
+                (e.type == SDL_FINGERDOWN) || (e.type == SDL_MOUSEBUTTONDOWN))
+                frames = 600;
+        }
+        SDL_Delay(16);
+        frames++;
+    }
+    SDL_DestroyRenderer(r);
+    SDL_DestroyWindow(w);
+}
+
 int SDL_main(int argc, char **argv)
 {
     @autoreleasepool {
@@ -152,6 +193,16 @@ int SDL_main(int argc, char **argv)
         } else {
             lg("ERRO: nenhum cartucho encontrado em Documents\n");
         }
+        int status = 1;
+        if (rom) {
+            NSDictionary *st = [fm attributesOfItemAtPath:rom error:nil];
+            unsigned long long sz = [st fileSize];
+            status = (sz == 2097152ull || sz == 2097664ull) ? 0
+                   : (sz == 1048576ull ? 3 : 2);
+        }
+        show_status(status, rom ? [rom UTF8String] : "sem cartucho");
+        if (status != 0) { fflush(g_log); return 3; }
+
         cargv[n++] = (char *)"--no-launcher";
         cargv[n] = NULL;
 
