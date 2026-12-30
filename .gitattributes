@@ -17,3 +17,6 @@ packaging/appimage/*.desktop text eol=lf
 
 # Stadium tile/map resources are bytes, even when they contain no NULs.
 *.bin -text
+
+# HD sprite sheet: packed bytes, never line-ending converted.
+*.dat -text

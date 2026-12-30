@@ -2,6 +2,7 @@
 #include "issd_animation.h"
 #include "snes/ppu.h"
 #include "../core/actor3d.h"
+#include "issd_hdsprite.h"
 #include <stdio.h>
 #include <stdbool.h>
 #include <string.h>
@@ -362,10 +363,25 @@ unsigned issd_running_begin(Ppu *ppu, const uint8_t *ram,
 
     for (unsigned object=0x600;object<0x1b00;object+=0x100) {
         if (object==0x1000 || !word(ram,object)) continue;
+        if (issd_hdsprite_active()) {
+            /* HD sprites: do not repaint the tiles. The PPU keeps drawing the
+             * cartridge sprite (which is also the fallback if the overlay
+             * cannot be placed); the sheet is blitted over the scaled frame. */
+            unsigned block = 0x6000 + (word(ram, object + 2) & 0x1ff) * 16;
+            if (block + WORDS <= 0x8000) {
+                unsigned dir = word(ram, object + 0x2e) & 7;
+                unsigned timer = word(ram, object + 0x16);
+                unsigned duration = word(ram, object + 0x18) & 0x7fffu;
+                float phase = duration ? (float)timer / (float)duration : 0.0f;
+                issd_hdsprite_note_actor(block, dir, phase);
+                count++;
+            }
+            continue;
+        }
         if (paint_actor(ppu,ram,object,rom,rom_size)) { count++; continue; }
         if (enhance(ppu,ram,object,rom,rom_size)) count++;
     }
-    if (g_actor_phase % 60 == 1)
+    if (g_actor_phase % 60 == 1 && !issd_hdsprite_active())
         fprintf(stderr, "[Actor3D] objetos pintados: %u\n", count);
     return count;
 }

@@ -1,6 +1,6 @@
 # ISSD Native configuration
 # ROM files are not distributed with this project. Select or provide your own valid cartridge dump.
-rom_path=/opt/data/iss96-port/rom/brasileiro2025_2mb.smc
+rom_path=
 mods_dir=mods
 window_width=1280
 window_height=720

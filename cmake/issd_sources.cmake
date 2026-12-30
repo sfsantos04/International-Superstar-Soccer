@@ -25,6 +25,7 @@ set(ISSD_GAME_SOURCES
     "${ISSD_ROOT}/ISSDNative/issd_pose_history.c"
     "${ISSD_ROOT}/ISSDNative/issd_animation.c"
     "${ISSD_ROOT}/ISSDNative/issd_running.c"
+    "${ISSD_ROOT}/ISSDNative/issd_hdsprite.c"
     "${ISSD_ROOT}/ISSDNative/issd_team_visual.c"
     "${ISSD_ROOT}/ISSDNative/issd_config.c"
     "${ISSD_ROOT}/ISSDNative/issd_video.c"

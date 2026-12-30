@@ -51,6 +51,7 @@
 #include "widescreen.h"
 #include "issd_widescreen.h"
 #include "issd_hd.h"
+#include "issd_hdsprite.h"
 #include "issd_touch.h"
 #include "issd_input.h"
 #include "issd_controls.h"
@@ -761,8 +762,11 @@ static void IssdDrawPpuFrame(void) {
     issd_camera_set_art_lookup(issd_hd_active() ? issd_hd_camera_texture : NULL);
     bool tactical=issd_camera_prepare(g_snes->ppu,issd_widescreen_presented_ram(g_ram),
         g_rom_data,g_rom_size,g_issd_config.camera_mode,camera_width,SNES_HEIGHT);
+    /* HD sprites: forget last frame's actors, then let issd_running_begin note
+     * each player it finds (it does so even when tile repainting is off). */
+    issd_hdsprite_begin_frame();
     /* Upload tactical actor graphics before optional presentation edits. */
-    if (g_issd_config.enhanced_running_animation)
+    if (g_issd_config.enhanced_running_animation || issd_hdsprite_active())
         issd_running_begin(g_snes->ppu, issd_widescreen_presented_ram(g_ram),
                            g_rom_data, g_rom_size);
 
@@ -2174,6 +2178,9 @@ static bool SaveFrame(const char *path, const uint32_t *native, int w, int h) {
     if(!issd_camera_active()) issd_hd_composite(g_snes ? g_snes->ppu : NULL, native, w, h,
                       g_hi_pixel_buffer, scale,
                       (w - SNES_WIDTH) / 2);
+    if (issd_hdsprite_active())
+        issd_hdsprite_composite(g_snes ? g_snes->ppu : NULL, native, w, h,
+                                g_hi_pixel_buffer, scale, (w - SNES_WIDTH) / 2);
     return SaveBmp(path, g_hi_pixel_buffer, w * scale, h * scale);
 }
 
@@ -2391,6 +2398,16 @@ int main(int argc, char **argv) {
             issd_hd_apply(mods_dir);
         }
         issd_mod_result_note_tiles(issd_hd_active() ? issd_hd_texture_count() : 0);
+        /* HD player sprites: a pre-rendered sheet blitted over each actor after
+         * the frame is scaled. Absent sheet = the game keeps its own sprites. */
+        if (!issd_hdsprite_load("hdsheet/hdsprites.dat")) {
+            const char *home = getenv("HOME");
+            char alt[1024];
+            if (home && *home) {
+                snprintf(alt, sizeof alt, "%s/hdsheet/hdsprites.dat", home);
+                issd_hdsprite_load(alt);
+            }
+        }
         if (g_hd_dump_dir) {
             issd_hd_set_dump_dir(g_hd_dump_dir);
             issd_hd_set_dump_start(g_hd_dump_from);
@@ -3189,8 +3206,15 @@ int main(int argc, char **argv) {
                 SDL_Rect dst_rect;
                 CalculateViewport(win_w,win_h,g_issd_config.aspect_ratio,cur_render_w,cur_render_h,&dst_rect);
                 int target_tex_w = cur_render_w, target_tex_h = cur_render_h;
-                if (g_issd_config.scaling_filter == ISSD_FILTER_CRT || issd_hd_active()) {
+                if (g_issd_config.scaling_filter == ISSD_FILTER_CRT || issd_hd_active() || issd_hdsprite_active()) {
                     GetInternalResolutionDimensions(g_issd_config.internal_res, cur_render_w, cur_render_h, &target_tex_w, &target_tex_h);
+                }
+                /* The HD sheet is a 4x sprite: without at least 4x internal
+                 * resolution there would be nothing to draw it into. */
+                if (issd_hdsprite_active() &&
+                    target_tex_w < cur_render_w * ISSD_HDSPRITE_SCALE) {
+                    target_tex_w = cur_render_w * ISSD_HDSPRITE_SCALE;
+                    target_tex_h = cur_render_h * ISSD_HDSPRITE_SCALE;
                 }
                 if (g_issd_config.scaling_filter==ISSD_FILTER_SHARP) {
                     int scale=issd_video_sharp_prescale(cur_render_w,cur_render_h,dst_rect.w,dst_rect.h);
@@ -3222,7 +3246,7 @@ int main(int argc, char **argv) {
                  * a pack forces the scaled-texture path even when the
                  * filter would otherwise hand SDL the native frame. */
                 SDL_Texture *present_texture = NULL;
-                if (cur_filter == ISSD_FILTER_CRT || cur_filter == ISSD_FILTER_SHARP || issd_hd_active()) {
+                if (cur_filter == ISSD_FILTER_CRT || cur_filter == ISSD_FILTER_SHARP || issd_hd_active() || issd_hdsprite_active()) {
                     if (!texture) {
                         texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
                             SDL_TEXTUREACCESS_STREAMING, cur_tex_w, cur_tex_h);
@@ -3237,6 +3261,12 @@ int main(int argc, char **argv) {
                                           g_hi_pixel_buffer,
                                           cur_tex_w / cur_render_w,
                                           (cur_render_w-SNES_WIDTH)/2);
+                    if (issd_hdsprite_active() && cur_tex_w % cur_render_w == 0)
+                        issd_hdsprite_composite(g_snes->ppu, g_pixel_buffer,
+                                                cur_render_w, cur_render_h,
+                                                g_hi_pixel_buffer,
+                                                cur_tex_w / cur_render_w,
+                                                (cur_render_w-SNES_WIDTH)/2);
                     SDL_UpdateTexture(texture, NULL, g_hi_pixel_buffer, cur_tex_w * sizeof(uint32_t));
                     present_texture = texture;
                 } else {

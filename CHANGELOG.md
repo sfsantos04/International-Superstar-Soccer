@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **HD player sprites.** `ISSDNative/issd_hdsprite.c` blits a pre-rendered
+  sprite sheet — 8 facing directions x 6 animation phases at 4x the cartridge
+  sprite box (224x264 per frame) — into the already-scaled frame after the PPU
+  has drawn, the same place the background HD pack composites. The sheet is
+  baked offline by `tools/hdsheet.py` from the rigged model in `art/Xbot.glb`
+  and ships as `hdsheet/hdsprites.dat` (2.7 MB, packed as material class +
+  shade, no final colours). Position and size come from the OAM entries that
+  point at the actor's own character block (the address formula
+  `ppu_evaluateSprites` uses); the team colours come from that sprite's CGRAM
+  window (head band -> skin, torso -> shirt, hips -> shorts, legs -> socks),
+  measured on the cartridge pixels, not hardcoded. With no sheet present the
+  module stays inactive and the game keeps its own sprites; when it is active
+  the renderer forces its 4x internal buffer and logs one line every 180
+  frames. Tests: `tests/test_hdsprite.c` + `tests/test_hdsprite.py` (synthetic
+  PPU: missing/broken sheet, OAM box, palette colours, canaries around the
+  output buffer). Preview of the two layers over the real iPhone frame:
+  `docs/prints/previa_hd.png`, rebuilt by `tools/preview_hd.py`.
+
 - Add a named per-player look vocabulary (`skin`, `hair_color`, `hair_style`)
   and an offline fitter, `tools/fit_looks.py`, backed by `tools/looks.py`: it
   turns those labels into a team's `skin_tones` and each player's `skin_tone`

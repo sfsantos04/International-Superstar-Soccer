@@ -50,6 +50,7 @@ cp "$IOS/Info.plist" "$APP/Info.plist"
 [ -f "$ROOT/recomp/aot_boot_deny.txt" ] && cp "$ROOT/recomp/aot_boot_deny.txt" "$APP/"
 [ -f "$ROOT/issd_config.json" ] && cp "$ROOT/issd_config.json" "$APP/"
 [ -d "$ROOT/mods" ] && cp -R "$ROOT/mods" "$APP/"
+[ -d "$ROOT/hdsheet" ] && cp -R "$ROOT/hdsheet" "$APP/"
 chmod 755 "$APP/ISSDNative"
 ( cd "$BUILD" && rm -f ISSDNative.ipa && zip -qry ISSDNative.ipa Payload )
 echo "ipa: $BUILD/ISSDNative.ipa"
